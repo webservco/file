@@ -4,23 +4,28 @@ declare(strict_types=1);
 
 namespace WebServCo\File\Service\CSV;
 
+use Generator;
 use Iterator;
 use Override;
+use Psr\Http\Message\StreamInterface;
 use RuntimeException;
 use UnexpectedValueException;
 use WebServCo\File\Contract\Service\CSV\DataCreatorServiceInterface;
 use WebServCo\File\Service\File\ByteOrderMarkService;
+use WebServCo\File\Service\IteratorStream;
 
 use function array_keys;
 use function fclose;
 use function fopen;
 use function fputcsv;
+use function ftruncate;
 use function fwrite;
 use function is_array;
 use function is_int;
 use function is_resource;
 use function is_scalar;
 use function is_string;
+use function rewind;
 use function stream_get_contents;
 use function strval;
 
@@ -35,6 +40,16 @@ final class DataCreatorService implements DataCreatorServiceInterface
      */
     public function __construct(private string $delimiter, private string $enclosure, private string $escape = '')
     {
+    }
+
+    /**
+     * Supply the header as the first row when needed, even for an empty result.
+     *
+     * @param iterable<array<array-key,scalar|null>> $rows
+     */
+    public function createCsvStream(iterable $rows): StreamInterface
+    {
+        return new IteratorStream($this->iterateLines($rows));
     }
 
     #[Override]
@@ -66,6 +81,30 @@ final class DataCreatorService implements DataCreatorServiceInterface
     }
 
     /**
+     * @param iterable<array<array-key,scalar|null>> $rows
+     * @return \Generator<int,string>
+     */
+    private function iterateLines(iterable $rows): Generator
+    {
+        yield ByteOrderMarkService::UTF8_BYTE_ORDER_MARK;
+
+        $buffer = $this->createFilePointerResource();
+        try {
+            foreach ($rows as $row) {
+                $this->writeCsvLine($buffer, $row);
+                $line = stream_get_contents($buffer, offset: 0);
+                if ($line === false || !ftruncate($buffer, 0) || !rewind($buffer)) {
+                    throw new RuntimeException('Error reading CSV line.');
+                }
+
+                yield $line;
+            }
+        } finally {
+            fclose($buffer);
+        }
+    }
+
+    /**
      * @param ?resource $filePointerResource
      */
     private function addByteOrderMark(mixed $filePointerResource): bool
@@ -84,13 +123,7 @@ final class DataCreatorService implements DataCreatorServiceInterface
     }
 
     /**
-     * Phan: Doc-block of createFilePointerResource has declared return type resource
-     * which is not a permitted replacement of the nullable return type mixed declared in the signature
-     * ('?T' should be documented as 'T|null' or '?T')
-     * However if make nullable, phpstan throws error (correctly, as there is a is_resource check)
-     *
      * @return resource
-     * @suppress PhanTypeMismatchDeclaredReturnNullable
      */
     private function createFilePointerResource(): mixed
     {
@@ -147,12 +180,7 @@ final class DataCreatorService implements DataCreatorServiceInterface
     }
 
     /**
-     *  Phan: "PhanTypeMismatchArgumentInternalProbablyReal
-     *  Argument 2 ($length) is null of type null but \stream_get_contents() takes int"
-     *  As per documentation, default value is null.
-     *
      * @param ?resource $filePointerResource
-     * @suppress PhanTypeMismatchArgumentInternalProbablyReal
      */
     private function getStreamContents(mixed $filePointerResource): string
     {

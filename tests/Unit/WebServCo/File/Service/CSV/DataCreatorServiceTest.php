@@ -5,24 +5,45 @@ declare(strict_types=1);
 namespace Tests\Unit\WebServCo\File\Service\CSV;
 
 use ArrayIterator;
+use Generator;
 use PHPUnit\Framework\Attributes\CoversClass;
 use PHPUnit\Framework\TestCase;
 use WebServCo\File\Service\CSV\DataCreatorService;
+use WebServCo\File\Service\IteratorStream;
 
-use function assert;
 use function sprintf;
 
 use const PHP_EOL;
 
 #[CoversClass(DataCreatorService::class)]
+#[CoversClass(IteratorStream::class)]
 final class DataCreatorServiceTest extends TestCase
 {
-    private ?DataCreatorService $dataCreatorService = null;
+    public function testCsvStreamReadsAcrossRowsWithoutCollectingTheIterator(): void
+    {
+        $rows = static function (): Generator {
+            yield ['id', 'text'];
+            yield [1, 'a,"b"'];
+            yield [2, null];
+        };
+        $source = $rows();
+        $creator = new DataCreatorService(',', '"');
+        $stream = $creator->createCsvStream($source);
+
+        self::assertFalse($stream->isSeekable());
+        self::assertNull($stream->getSize());
+        self::assertSame("\xEF\xBB\xBFid", $stream->read(5));
+        self::assertSame(0, $source->key());
+        self::assertSame(5, $stream->tell());
+        self::assertSame(",text\n1,\"a,\"\"b\"\"\"\n2,\n", $stream->getContents());
+        self::assertTrue($stream->eof());
+        $stream->close();
+        self::assertFalse($stream->isReadable());
+    }
 
     public function testDataCreatorServiceWithArrayNoHeaderLine(): void
     {
-        $this->setUpDataCreatorService();
-        assert($this->dataCreatorService instanceof DataCreatorService);
+        $creator = new DataCreatorService(',', '"');
 
         /**
          * Create an iterator implementation from a simple array.
@@ -31,15 +52,14 @@ final class DataCreatorServiceTest extends TestCase
         $iterator = new ArrayIterator([]);
 
         $expected = sprintf("%s", "﻿");
-        $result = $this->dataCreatorService->createCsvDataFromIterator($iterator, true);
+        $result = $creator->createCsvDataFromIterator($iterator, true);
 
         self::assertEquals($expected, $result);
     }
 
     public function testDataCreatorServiceWithArrayYesHeaderLine(): void
     {
-        $this->setUpDataCreatorService();
-        assert($this->dataCreatorService instanceof DataCreatorService);
+        $creator = new DataCreatorService(',', '"');
 
         /**
          * Create an iterator implementation from a simple array.
@@ -48,17 +68,8 @@ final class DataCreatorServiceTest extends TestCase
         $iterator = new ArrayIterator([['foo' => 'foo_value1', 'bar' => 'bar_value1']]);
 
         $expected = sprintf("%sfoo,bar%sfoo_value1,bar_value1%s", "﻿", PHP_EOL, PHP_EOL);
-        $result = $this->dataCreatorService->createCsvDataFromIterator($iterator, true);
+        $result = $creator->createCsvDataFromIterator($iterator, true);
 
         self::assertEquals($expected, $result);
-    }
-
-    private function setUpDataCreatorService(): bool
-    {
-        if ($this->dataCreatorService === null) {
-            $this->dataCreatorService = new DataCreatorService(',', '"');
-        }
-
-        return true;
     }
 }
